@@ -88,3 +88,14 @@ label.check input { width: 22px; height: 22px; }
   background: var(--bg); color: var(--text); }
 .counter .n { min-width: 26px; text-align: center; font-weight: 700; font-size: 20px; }
 .empty { text-align: center; color: var(--muted); padding: 24px 8px; }
+
+/* Size chips for placement goals (e.g. Blanco / Repo × 50ml … 1.75L) */
+.goal { flex-wrap: wrap; }
+.chips { flex-basis: 100%; margin-top: 4px; }
+.chipgroup { margin-top: 8px; }
+.glabel { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase;
+  letter-spacing: .04em; margin-bottom: 6px; }
+.chiprow { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; }
+.chip { padding: 11px 2px; font-size: 14px; font-weight: 600; white-space: nowrap;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); }
+.chip.on { background: var(--green-soft); color: var(--green-text); border-color: #86efac; }

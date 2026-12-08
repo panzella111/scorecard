@@ -57,15 +57,46 @@
   function endsThisMonth(g) { return g.end === thisMonth(); }
   function appliesTo(g, acc) { return g.premise === "ANY" || g.premise === acc.premise; }
   function getStatus(accId, goalId) { return (db.status[accId] || {})[goalId]; }
-  function isIn(accId, g) {
+  // Placement goals can list sizes, and optionally varieties (e.g. Blanco, Repo).
+  // Each ticked variety + size is one placement.
+  function hasOptions(g) { return g.code === "P" && Array.isArray(g.sizes) && g.sizes.length > 0; }
+  function optionGroups(g) {
+    const groups = (g.varieties && g.varieties.length) ? g.varieties : [""];
+    return groups.map(v => ({ label: v, opts: g.sizes.map(s => ({ size: s, key: (v ? v + " " : "") + s })) }));
+  }
+  function placementCount(accId, g) {
     const s = getStatus(accId, g.id);
-    return g.code === "P" ? (Number(s) || 0) > 0 : s === true;
+    if (hasOptions(g) && s && typeof s === "object") {
+      const valid = new Set(optionGroups(g).flatMap(gr => gr.opts.map(o => o.key)));
+      return Object.keys(s).filter(k => s[k] && valid.has(k)).length;
+    }
+    return Number(s) || 0;  // a plain count (or one kept from before sizes were added)
+  }
+  function isIn(accId, g) {
+    return g.code === "P" ? placementCount(accId, g) > 0 : getStatus(accId, g.id) === true;
   }
   function setStatus(accId, goalId, value) {
     db.status[accId] = db.status[accId] || {};
-    if (value === false || value === 0 || value == null) delete db.status[accId][goalId];
+    const empty = value === false || value === 0 || value == null ||
+      (typeof value === "object" && !Object.keys(value).length);
+    if (empty) delete db.status[accId][goalId];
     else db.status[accId][goalId] = value;
     save();
+  }
+  // Handles every in/out button, −/＋ counter and size chip.
+  function applyControl(b) {
+    const accId = b.dataset.acc, g = findGoal(b.dataset.goal);
+    if (!g) return;
+    if (b.dataset.opt) {
+      const cur = getStatus(accId, g.id);
+      const s = cur && typeof cur === "object" ? Object.assign({}, cur) : {};
+      if (s[b.dataset.opt]) delete s[b.dataset.opt]; else s[b.dataset.opt] = true;
+      setStatus(accId, g.id, s);
+    } else if (b.dataset.step) {
+      setStatus(accId, g.id, Math.max(0, placementCount(accId, g) + Number(b.dataset.step)));
+    } else {
+      setStatus(accId, g.id, !isIn(accId, g));
+    }
   }
   function goalsFor(acc) {
     return db.goals.filter(g => isActive(g) && appliesTo(g, acc)).sort((a, b) =>
@@ -84,7 +115,9 @@
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
   function go(hash) { location.hash = hash; }
+  let onControl = null;  // what tapping an in/out button, counter or size chip does on this screen
   function screen(title, html, backTo) {
+    onControl = null;
     titleEl.textContent = title;
     backBtn.classList.toggle("hidden", !backTo);
     backBtn.onclick = () => go(backTo);
@@ -152,33 +185,28 @@
     const have = gs.filter(g => isIn(a.id, g));
     screen(a.name, `
       <div class="summary">
-        <div class="num">${have.length} <span class="of">of ${gs.length}</span></div>
+        <div class="num" id="acc-count">${have.length} <span class="of">of ${gs.length}</span></div>
         <div class="of">goals you're in on here · ${PREMISE_NAMES[a.premise]} · #${esc(a.custId || "—")}</div>
       </div>
       <h2>Still need (${need.length})</h2>
       ${need.length ? need.map(g => goalCard(a, g)).join("") : `<div class="empty">Nothing left. Nice work.</div>`}
       <h2>Already in (${have.length})</h2>
       ${have.length ? have.map(g => goalCard(a, g)).join("") : `<div class="empty">None yet.</div>`}
-      <p class="note">Tap a goal's button to mark it in or not in. Placement goals count each one with − and ＋.</p>
+      <p class="note">Tap a goal's button to mark it in or not in. Placement goals: tick each size, or use − and ＋.</p>
       <div class="row-btns">
         <button class="plain" data-go="#/goal-edit/new">＋ Add a goal</button>
         <button class="plain" data-go="#/account-edit/${esc(a.id)}">Edit account</button>
       </div>
     `, "#/list/" + a.premise);
 
-    view.querySelectorAll("[data-toggle]").forEach(b => b.onclick = () => {
-      const g = findGoal(b.dataset.toggle);
-      setStatus(a.id, g.id, !isIn(a.id, g));
-      accountScreen(id); restoreScroll();
-    });
-    view.querySelectorAll("[data-step]").forEach(b => b.onclick = () => {
-      const g = findGoal(b.dataset.goal);
-      const n = Math.max(0, (Number(getStatus(a.id, g.id)) || 0) + Number(b.dataset.step));
-      setStatus(a.id, g.id, n);
-      accountScreen(id); restoreScroll();
-    });
-    const y = window.scrollY;
-    function restoreScroll() { window.scrollTo(0, y); }
+    // Update the tapped card in place, so it doesn't jump while you tick several sizes.
+    onControl = b => {
+      applyControl(b);
+      const card = b.closest("[data-card]");
+      card.outerHTML = goalCard(a, findGoal(card.dataset.card));
+      const n = gs.filter(g => isIn(a.id, g)).length;
+      document.getElementById("acc-count").innerHTML = `${n} <span class="of">of ${gs.length}</span>`;
+    };
   }
 
   function goalCard(a, g) {
@@ -187,19 +215,12 @@
     if (g.mustMake) tags.push(`<span class="pill must">Must make</span>`);
     if (endsThisMonth(g)) tags.push(`<span class="pill soon">Ends this month</span>`);
     const rule = g.rule ? "Counts: " + esc(g.rule) : "Rule not set yet";
-    const control = g.code === "P"
-      ? `<div class="counter">
-           <button data-step="-1" data-goal="${esc(g.id)}" aria-label="One less">−</button>
-           <span class="n">${Number(getStatus(a.id, g.id)) || 0}</span>
-           <button data-step="1" data-goal="${esc(g.id)}" aria-label="One more">＋</button>
-         </div>`
-      : `<button class="toggle" data-toggle="${esc(g.id)}">${inNow ? "✓ In" : "Not in"}</button>`;
-    return `<div class="goal ${inNow ? "in" : ""}">
+    return `<div class="goal ${inNow ? "in" : ""}" data-card="${esc(g.id)}">
       <div class="main">
         <div class="name">${esc(goalLabel(g))}</div>
         <div class="sub">${CODE_NAMES[g.code] || g.code} · ${rule} · until ${monthName(g.end)}</div>
         ${tags.length ? `<div class="tags">${tags.join("")}</div>` : ""}
-      </div>${control}</div>`;
+      </div>${controlFor(a, g)}${chipsFor(a, g)}</div>`;
   }
 
   // One goal, every account it applies to: fill in a whole goal in one pass.
@@ -229,29 +250,32 @@
     `, "#/goals");
     const rows = document.getElementById("rows");
     const q = document.getElementById("q");
-    function draw() {
-      const t = q.value.trim().toLowerCase();
+    const row = a => `
+        <div class="goal ${isIn(a.id, g) ? "in" : ""}" data-row="${esc(a.id)}">
+          <div class="main"><div class="name">${esc(a.name)}</div>
+          <div class="sub">${a.premise} · #${esc(a.custId || "—")}</div></div>
+          ${controlFor(a, g)}${chipsFor(a, g)}</div>`;
+    function drawCount() {
       const have = accts.filter(a => isIn(a.id, g)).length;
       document.getElementById("count").innerHTML = `${have} <span class="of">of ${accts.length} accounts in</span>`;
+    }
+    function draw() {
+      const t = q.value.trim().toLowerCase();
+      drawCount();
       view.querySelectorAll("#show button").forEach(b => b.classList.toggle("on", b.dataset.v === show));
       const list = accts.filter(a =>
         (!t || a.name.toLowerCase().includes(t) || (a.custId || "").includes(t)) &&
         (show === "all" || (show === "in") === isIn(a.id, g)));
       document.getElementById("shown").textContent = list.length + " accounts";
-      rows.innerHTML = list.length ? list.map(a => `
-        <div class="goal ${isIn(a.id, g) ? "in" : ""}">
-          <div class="main"><div class="name">${esc(a.name)}</div>
-          <div class="sub">${a.premise} · #${esc(a.custId || "—")}</div></div>
-          ${controlFor(a, g)}</div>`).join("") : `<div class="empty">No accounts here.</div>`;
+      rows.innerHTML = list.length ? list.map(row).join("") : `<div class="empty">No accounts here.</div>`;
     }
-    rows.addEventListener("click", e => {
-      const b = e.target.closest("button[data-acc]");
-      if (!b) return;
-      const accId = b.dataset.acc;
-      if (b.dataset.step) setStatus(accId, g.id, Math.max(0, (Number(getStatus(accId, g.id)) || 0) + Number(b.dataset.step)));
-      else setStatus(accId, g.id, !isIn(accId, g));
-      draw();
-    });
+    // Rows update in place (they don't vanish from "Not in yet" mid-tap); the filter re-applies on the next change.
+    onControl = b => {
+      applyControl(b);
+      const r = b.closest("[data-row]");
+      r.outerHTML = row(findAccount(r.dataset.row));
+      drawCount();
+    };
     view.querySelectorAll("#show button").forEach(b => b.onclick = () => {
       show = b.dataset.v; sessionStorage.setItem("goalShow", show); draw();
     });
@@ -259,15 +283,34 @@
     draw();
   }
 
-  // The in/not-in button, or the − / ＋ counter for placement goals.
+  // The in/not-in button, the − / ＋ counter, or (for goals with sizes) the placement count.
   function controlFor(a, g) {
+    const ids = `data-acc="${esc(a.id)}" data-goal="${esc(g.id)}"`;
+    if (hasOptions(g)) {
+      const n = placementCount(a.id, g);
+      return `<span class="pill ${n ? "done" : "need"}">${n} placed</span>`;
+    }
     if (g.code === "P") {
       return `<div class="counter">
-        <button data-acc="${esc(a.id)}" data-step="-1" aria-label="One less">−</button>
-        <span class="n">${Number(getStatus(a.id, g.id)) || 0}</span>
-        <button data-acc="${esc(a.id)}" data-step="1" aria-label="One more">＋</button></div>`;
+        <button ${ids} data-step="-1" aria-label="One less">−</button>
+        <span class="n">${placementCount(a.id, g)}</span>
+        <button ${ids} data-step="1" aria-label="One more">＋</button></div>`;
     }
-    return `<button class="toggle" data-acc="${esc(a.id)}">${isIn(a.id, g) ? "✓ In" : "Not in"}</button>`;
+    return `<button class="toggle" ${ids}>${isIn(a.id, g) ? "✓ In" : "Not in"}</button>`;
+  }
+
+  // Size chips (one row per variety) for placement goals that list sizes.
+  function chipsFor(a, g) {
+    if (!hasOptions(g)) return "";
+    const s = getStatus(a.id, g.id);
+    const on = s && typeof s === "object" ? s : {};
+    const legacy = typeof s === "number" && s > 0
+      ? `<p class="note" style="margin:4px 0 0">You counted ${s} before sizes were added. Tick the sizes to replace that number.</p>` : "";
+    return `<div class="chips">${optionGroups(g).map(gr => `
+      <div class="chipgroup">${gr.label ? `<div class="glabel">${esc(gr.label)}</div>` : ""}
+        <div class="chiprow">${gr.opts.map(o => `<button class="chip ${on[o.key] ? "on" : ""}"
+          data-acc="${esc(a.id)}" data-goal="${esc(g.id)}" data-opt="${esc(o.key)}">${on[o.key] ? "✓ " : ""}${esc(o.size)}</button>`).join("")}
+        </div></div>`).join("")}${legacy}</div>`;
   }
 
   function accountEdit(id, premiseForNew) {
@@ -338,6 +381,14 @@
       <div class="field">Premise ${seg("prem", [["ON", "On"], ["OFF", "Off"], ["ANY", "Either"]], premise)}</div>
       <div class="field">Code ${seg("code", [["AS", "AS"], ["NAS", "NAS"], ["P", "P"]], code)}</div>
       <p class="note">AS = account sold (one per account) · NAS = first-ever sale in the account · P = placements (can be several per account)</p>
+      <div id="popts" style="${code === "P" ? "" : "display:none"}">
+        <label class="field">Sizes to tick (optional, separated by commas)<input type="text" id="sizes"
+          value="${esc((g.sizes || []).join(", "))}" placeholder="e.g. 50ml, 375ml, 750ml, 1L, 1.75L"></label>
+        <button class="plain" id="stdsizes" type="button" style="margin-top:0">Use standard sizes</button>
+        <label class="field">Varieties (optional, separated by commas)<input type="text" id="varieties"
+          value="${esc((g.varieties || []).join(", "))}" placeholder="e.g. Blanco, Repo"></label>
+        <p class="note">Each variety gets its own row of sizes. Each size you tick in an account counts as one placement.</p>
+      </div>
       <label class="field">What counts (the rule)<input type="text" id="rule" value="${esc(g.rule)}" placeholder="e.g. 3 bottles, 1 case"></label>
       <div class="row-btns">
         <label class="field">Starts<input type="month" id="start" value="${esc(g.start)}"></label>
@@ -352,7 +403,11 @@
       view.querySelectorAll("#" + sid + " button").forEach(x => x.classList.toggle("on", x === b));
     });
     wire("prem", v => premise = v);
-    wire("code", v => code = v);
+    wire("code", v => { code = v; document.getElementById("popts").style.display = v === "P" ? "" : "none"; });
+    document.getElementById("stdsizes").onclick = () => {
+      document.getElementById("sizes").value = "50ml, 375ml, 750ml, 1L, 1.75L";
+    };
+    const list = id => document.getElementById(id).value.split(",").map(x => x.trim()).filter(Boolean);
     document.getElementById("save").onclick = () => {
       const name = document.getElementById("name").value.trim();
       const start = document.getElementById("start").value, end = document.getElementById("end").value;
@@ -360,7 +415,9 @@
       if (!start || !end || start > end) return alert("Please check the start and end months.");
       Object.assign(g, { name, premise, code, start, end,
         rule: document.getElementById("rule").value.trim(),
-        mustMake: document.getElementById("must").checked });
+        mustMake: document.getElementById("must").checked,
+        sizes: code === "P" ? list("sizes") : [],
+        varieties: code === "P" ? list("varieties") : [] });
       if (isNew) db.goals.push(g);
       save();
       go(back);
@@ -430,6 +487,8 @@
     }
   }
   view.addEventListener("click", e => {
+    const c = e.target.closest("button[data-acc]");
+    if (c && onControl) return onControl(c);
     const t = e.target.closest("[data-go]");
     if (t) go(t.dataset.go);
   });
