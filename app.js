@@ -257,7 +257,14 @@
           ${controlFor(a, g)}${chipsFor(a, g)}</div>`;
     function drawCount() {
       const have = accts.filter(a => isIn(a.id, g)).length;
-      document.getElementById("count").innerHTML = `${have} <span class="of">of ${accts.length} accounts in</span>`;
+      if (g.code === "P") {
+        // Placement goals are measured in placements, not accounts.
+        const total = accts.reduce((sum, a) => sum + placementCount(a.id, g), 0);
+        document.getElementById("count").innerHTML = `${total} <span class="of">placement${total === 1 ? "" : "s"}</span>
+          <div class="of" style="font-size:15px;font-weight:400">across ${have} of ${accts.length} accounts</div>`;
+      } else {
+        document.getElementById("count").innerHTML = `${have} <span class="of">of ${accts.length} accounts in</span>`;
+      }
     }
     function draw() {
       const t = q.value.trim().toLowerCase();
