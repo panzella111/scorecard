@@ -83,6 +83,16 @@
     else db.status[accId][goalId] = value;
     save();
   }
+  // How far along a goal is across all accounts: placements for P goals, accounts for the rest.
+  function goalProgress(g) {
+    const accts = db.accounts.filter(a => appliesTo(g, a));
+    const inAccts = accts.filter(a => isIn(a.id, g)).length;
+    const current = g.code === "P" ? accts.reduce((n, a) => n + placementCount(a.id, g), 0) : inAccts;
+    const target = Number(g.target) > 0 ? Number(g.target) : null;
+    return { current, target, inAccts, accounts: accts.length, left: target ? Math.max(0, target - current) : null };
+  }
+  function toGo(p) { return p.left === 0 ? "Goal met ✓" : p.left + " to go"; }
+
   // Handles every in/out button, −/＋ counter and size chip.
   function applyControl(b) {
     const accId = b.dataset.acc, g = findGoal(b.dataset.goal);
@@ -256,15 +266,17 @@
           <div class="sub">${a.premise} · #${esc(a.custId || "—")}</div></div>
           ${controlFor(a, g)}${chipsFor(a, g)}</div>`;
     function drawCount() {
-      const have = accts.filter(a => isIn(a.id, g)).length;
-      if (g.code === "P") {
-        // Placement goals are measured in placements, not accounts.
-        const total = accts.reduce((sum, a) => sum + placementCount(a.id, g), 0);
-        document.getElementById("count").innerHTML = `${total} <span class="of">placement${total === 1 ? "" : "s"}</span>
-          <div class="of" style="font-size:15px;font-weight:400">across ${have} of ${accts.length} accounts</div>`;
-      } else {
-        document.getElementById("count").innerHTML = `${have} <span class="of">of ${accts.length} accounts in</span>`;
-      }
+      // Placement goals are measured in placements; the others in accounts.
+      const p = goalProgress(g);
+      const unit = g.code === "P" ? (p.target || p.current) === 1 ? "placement" : "placements" : "accounts";
+      const big = p.target ? `${p.current} <span class="of">of ${p.target} ${unit}</span>`
+        : g.code === "P" ? `${p.current} <span class="of">${unit}</span>`
+        : `${p.current} <span class="of">of ${p.accounts} accounts in</span>`;
+      const small = [p.target ? toGo(p) : "", g.code === "P" ? `across ${p.inAccts} of ${p.accounts} accounts`
+        : p.target ? `out of ${p.accounts} accounts` : ""].filter(Boolean).join(" · ");
+      const el = document.getElementById("count");
+      el.classList.toggle("met", p.left === 0);
+      el.innerHTML = big + (small ? `<div class="of" style="font-size:15px;font-weight:400">${small}</div>` : "");
     }
     function draw() {
       const t = q.value.trim().toLowerCase();
@@ -357,6 +369,11 @@
     };
   }
 
+  function progressLine(g) {
+    const p = goalProgress(g);
+    if (!p.target) return "";
+    return `<div class="sub" style="color:${p.left === 0 ? "var(--green-text)" : "var(--text)"};font-weight:600">${p.current} of ${p.target} · ${toGo(p)}</div>`;
+  }
   function goalsScreen() {
     const sorted = db.goals.slice().sort((a, b) => a.name.localeCompare(b.name) || a.premise.localeCompare(b.premise));
     const m = thisMonth();
@@ -369,7 +386,7 @@
         return `<button class="item" data-go="#/goal/${esc(g.id)}"><div class="main">
           <div class="name">${esc(goalLabel(g))}</div>
           <div class="sub">${g.code} · ${g.rule ? esc(g.rule) : "rule not set"} · ${monthName(g.start)} – ${monthName(g.end)}</div>
-          </div>${state}<span class="chev">›</span></button>`;
+          ${progressLine(g)}</div>${state}<span class="chev">›</span></button>`;
       }).join("") || `<div class="empty">No goals yet.</div>`}</div>
     `, "#/");
   }
@@ -396,6 +413,8 @@
           value="${esc((g.varieties || []).join(", "))}" placeholder="e.g. Blanco, Repo"></label>
         <p class="note">Each variety gets its own row of sizes. Each size you tick in an account counts as one placement.</p>
       </div>
+      <label class="field">Target from the report (optional)<input type="text" id="target" inputmode="numeric"
+        value="${g.target ? esc(g.target) : ""}" placeholder="e.g. 21 accounts, or 68 placements for a P goal"></label>
       <label class="field">What counts (the rule)<input type="text" id="rule" value="${esc(g.rule)}" placeholder="e.g. 3 bottles, 1 case"></label>
       <div class="row-btns">
         <label class="field">Starts<input type="month" id="start" value="${esc(g.start)}"></label>
@@ -422,6 +441,7 @@
       if (!start || !end || start > end) return alert("Please check the start and end months.");
       Object.assign(g, { name, premise, code, start, end,
         rule: document.getElementById("rule").value.trim(),
+        target: parseInt(document.getElementById("target").value, 10) > 0 ? parseInt(document.getElementById("target").value, 10) : null,
         mustMake: document.getElementById("must").checked,
         sizes: code === "P" ? list("sizes") : [],
         varieties: code === "P" ? list("varieties") : [] });
@@ -445,8 +465,35 @@
       <button class="big" id="export">Save a backup</button>
       <label class="big secondary" style="text-align:center">Restore from a backup
         <input type="file" id="import" accept=".json,application/json" hidden></label>
+      <label class="big secondary" style="text-align:center">Update goals from a file
+        <input type="file" id="goalfile" accept=".json,application/json" hidden></label>
+      <p class="note">"Update goals" changes only goals (targets, dates, rules, new goals).
+        Your accounts and check marks stay as they are.</p>
       <p class="note">${db.accounts.length} accounts · ${db.goals.length} goals</p>
     `, "#/");
+    document.getElementById("goalfile").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      let d;
+      try { d = JSON.parse(await f.text()); if (!Array.isArray(d.goals)) throw 0; }
+      catch (err) { return alert("That file doesn't look like a Scorecard goals file."); }
+      const known = d.goals.filter(x => x && x.id && findGoal(x.id)).length;
+      const added = d.goals.filter(x => x && x.id && !findGoal(x.id) && x.name && x.code).length;
+      if (!confirm(`Update ${known} goal${known === 1 ? "" : "s"}${added ? ` and add ${added} new` : ""}? Accounts and check marks won't change.`)) return;
+      d.goals.forEach(x => {
+        if (!x || !x.id) return;
+        const g = findGoal(x.id);
+        if (!g) { if (x.name && x.code) db.goals.push(x); return; }
+        Object.keys(x).forEach(k => {
+          const v = x[k];
+          const blank = v == null || v === "" || (Array.isArray(v) && !v.length);
+          if (!blank) g[k] = v;  // never wipe something you typed in with an empty value
+        });
+      });
+      save();
+      alert("Goals updated.");
+      go("#/goals");
+    };
     document.getElementById("export").onclick = async () => {
       const out = { app: "scorecard", saved: new Date().toISOString(), accounts: db.accounts, goals: db.goals, status: db.status };
       const name = "scorecard-backup-" + new Date().toISOString().slice(0, 10) + ".json";

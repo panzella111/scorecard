@@ -99,3 +99,4 @@ label.check input { width: 22px; height: 22px; }
 .chip { padding: 11px 2px; font-size: 14px; font-weight: 600; white-space: nowrap;
   background: var(--bg); color: var(--text); border: 1px solid var(--line); }
 .chip.on { background: var(--green-soft); color: var(--green-text); border-color: #86efac; }
+#count.met, #count.met .of { color: var(--green-text); }
