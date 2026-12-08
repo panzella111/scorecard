@@ -202,6 +202,74 @@
       </div>${control}</div>`;
   }
 
+  // One goal, every account it applies to: fill in a whole goal in one pass.
+  function goalChecklist(id) {
+    const g = findGoal(id);
+    if (!g) return go("#/goals");
+    const accts = db.accounts.filter(a => appliesTo(g, a))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    let show = sessionStorage.getItem("goalShow") || "all";
+    const tags = [];
+    if (g.mustMake) tags.push(`<span class="pill must">Must make</span>`);
+    if (endsThisMonth(g)) tags.push(`<span class="pill soon">Ends this month</span>`);
+    screen(goalLabel(g), `
+      <div class="summary">
+        <div class="num" id="count"></div>
+        <div class="of">${CODE_NAMES[g.code] || g.code} · ${g.rule ? "Counts: " + esc(g.rule) : "Rule not set yet"}
+          · ${monthName(g.start)} – ${monthName(g.end)}</div>
+        ${tags.length ? `<div class="tags" style="justify-content:center;display:flex;gap:6px;margin-top:8px">${tags.join("")}</div>` : ""}
+      </div>
+      <div class="seg" id="show" style="margin-top:14px">
+        <button data-v="all">All</button><button data-v="need">Not in yet</button><button data-v="in">In</button>
+      </div>
+      <input type="search" id="q" placeholder="Search accounts" autocomplete="off" style="margin-top:10px">
+      <h2 id="shown"></h2>
+      <div id="rows"></div>
+      <button class="plain" data-go="#/goal-edit/${esc(g.id)}">Edit this goal</button>
+    `, "#/goals");
+    const rows = document.getElementById("rows");
+    const q = document.getElementById("q");
+    function draw() {
+      const t = q.value.trim().toLowerCase();
+      const have = accts.filter(a => isIn(a.id, g)).length;
+      document.getElementById("count").innerHTML = `${have} <span class="of">of ${accts.length} accounts in</span>`;
+      view.querySelectorAll("#show button").forEach(b => b.classList.toggle("on", b.dataset.v === show));
+      const list = accts.filter(a =>
+        (!t || a.name.toLowerCase().includes(t) || (a.custId || "").includes(t)) &&
+        (show === "all" || (show === "in") === isIn(a.id, g)));
+      document.getElementById("shown").textContent = list.length + " accounts";
+      rows.innerHTML = list.length ? list.map(a => `
+        <div class="goal ${isIn(a.id, g) ? "in" : ""}">
+          <div class="main"><div class="name">${esc(a.name)}</div>
+          <div class="sub">${a.premise} · #${esc(a.custId || "—")}</div></div>
+          ${controlFor(a, g)}</div>`).join("") : `<div class="empty">No accounts here.</div>`;
+    }
+    rows.addEventListener("click", e => {
+      const b = e.target.closest("button[data-acc]");
+      if (!b) return;
+      const accId = b.dataset.acc;
+      if (b.dataset.step) setStatus(accId, g.id, Math.max(0, (Number(getStatus(accId, g.id)) || 0) + Number(b.dataset.step)));
+      else setStatus(accId, g.id, !isIn(accId, g));
+      draw();
+    });
+    view.querySelectorAll("#show button").forEach(b => b.onclick = () => {
+      show = b.dataset.v; sessionStorage.setItem("goalShow", show); draw();
+    });
+    q.addEventListener("input", draw);
+    draw();
+  }
+
+  // The in/not-in button, or the − / ＋ counter for placement goals.
+  function controlFor(a, g) {
+    if (g.code === "P") {
+      return `<div class="counter">
+        <button data-acc="${esc(a.id)}" data-step="-1" aria-label="One less">−</button>
+        <span class="n">${Number(getStatus(a.id, g.id)) || 0}</span>
+        <button data-acc="${esc(a.id)}" data-step="1" aria-label="One more">＋</button></div>`;
+    }
+    return `<button class="toggle" data-acc="${esc(a.id)}">${isIn(a.id, g) ? "✓ In" : "Not in"}</button>`;
+  }
+
   function accountEdit(id, premiseForNew) {
     const isNew = id === "new";
     const a = isNew ? { id: newId("a"), name: "", custId: "", premise: premiseForNew || "ON" } : findAccount(id);
@@ -244,11 +312,11 @@
     const m = thisMonth();
     screen("Goals", `
       <button class="plain" data-go="#/goal-edit/new">＋ Add goal</button>
-      <p class="note">Tap a goal to change its rule, dates or type. Goals outside their dates are hidden in accounts.</p>
+      <p class="note">Tap a goal to see every account it applies to and mark them in one pass. Goals outside their dates are hidden inside accounts.</p>
       <div class="list">${sorted.map(g => {
         const state = g.end < m ? `<span class="pill">Ended</span>` : g.start > m ? `<span class="pill">Not started</span>`
           : endsThisMonth(g) ? `<span class="pill soon">Ends this month</span>` : "";
-        return `<button class="item" data-go="#/goal-edit/${esc(g.id)}"><div class="main">
+        return `<button class="item" data-go="#/goal/${esc(g.id)}"><div class="main">
           <div class="name">${esc(goalLabel(g))}</div>
           <div class="sub">${g.code} · ${g.rule ? esc(g.rule) : "rule not set"} · ${monthName(g.start)} – ${monthName(g.end)}</div>
           </div>${state}<span class="chev">›</span></button>`;
@@ -261,7 +329,7 @@
     const m = thisMonth();
     const g = isNew ? { id: newId("g"), name: "", premise: "ON", code: "AS", start: m, end: m, rule: "", mustMake: false } : findGoal(id);
     if (!g) return go("#/goals");
-    const back = sessionStorage.getItem("lastAccount") && isNew ? "#/account/" + sessionStorage.getItem("lastAccount") : "#/goals";
+    const back = !isNew ? "#/goal/" + g.id : sessionStorage.getItem("lastAccount") ? "#/account/" + sessionStorage.getItem("lastAccount") : "#/goals";
     let premise = g.premise, code = g.code;
     const seg = (name, opts, cur) => `<div class="seg" id="${name}">${opts.map(([v, l]) =>
       `<button data-v="${v}" class="${cur === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
@@ -355,6 +423,7 @@
       case "account": return accountScreen(parts[1]);
       case "account-edit": return accountEdit(parts[1], parts[2]);
       case "goals": return goalsScreen();
+      case "goal": return goalChecklist(parts[1]);
       case "goal-edit": return goalEdit(parts[1]);
       case "backup": return backupScreen();
       default: return home();
